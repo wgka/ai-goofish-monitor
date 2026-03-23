@@ -109,3 +109,29 @@ def test_process_service_adds_debug_limit_arg_when_env_enabled(monkeypatch):
         "--debug-limit",
         "1",
     ]
+
+
+def test_process_service_build_child_env_clears_stale_proxy_vars(monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7897")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")
+    monkeypatch.setenv("PROXY_URL", "")
+    service = ProcessService()
+
+    child_env = service._build_child_env()
+
+    assert child_env["PROXY_URL"] == ""
+    assert "HTTP_PROXY" not in child_env
+    assert "HTTPS_PROXY" not in child_env
+
+
+def test_process_service_build_child_env_applies_configured_proxy(monkeypatch):
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.setenv("PROXY_URL", "http://127.0.0.1:7890")
+    service = ProcessService()
+
+    child_env = service._build_child_env()
+
+    assert child_env["PROXY_URL"] == "http://127.0.0.1:7890"
+    assert child_env["HTTP_PROXY"] == "http://127.0.0.1:7890"
+    assert child_env["HTTPS_PROXY"] == "http://127.0.0.1:7890"

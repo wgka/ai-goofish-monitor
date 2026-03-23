@@ -2,7 +2,9 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
+import src.infrastructure.external.ai_client as ai_client_module
 from src.infrastructure.external.ai_client import AIClient
 from src.services.ai_request_compat import build_responses_input
 
@@ -32,7 +34,11 @@ def test_build_messages_without_images_uses_text_only_content():
 
 def test_build_messages_with_images_uses_multimodal_content(monkeypatch):
     client = AIClient.__new__(AIClient)
-    monkeypatch.setattr(AIClient, "encode_image", staticmethod(lambda _path: "ZmFrZQ=="))
+    monkeypatch.setattr(
+        ai_client_module,
+        "build_image_data_url",
+        lambda _path, logger=None: "data:image/jpeg;base64,ZmFrZQ==",
+    )
 
     messages = client._build_messages(
         {"商品信息": {"商品标题": "MacBook Pro M2"}},
@@ -44,6 +50,38 @@ def test_build_messages_with_images_uses_multimodal_content(monkeypatch):
     assert isinstance(content, list)
     assert content[0]["type"] == "image_url"
     assert content[-1]["type"] == "text"
+
+
+def test_build_messages_skips_unsupported_images_and_falls_back_to_text_only(tmp_path):
+    client = AIClient.__new__(AIClient)
+    fake_heic = tmp_path / "broken.jpg"
+    fake_heic.write_bytes(b"not-an-image")
+
+    messages = client._build_messages(
+        {"商品信息": {"商品标题": "MacBook Pro M2"}},
+        [str(fake_heic)],
+        "结合图片和文字综合判断。",
+    )
+
+    content = messages[0]["content"]
+    assert isinstance(content, str)
+    assert "未提供商品图片" in content
+
+
+def test_build_messages_detects_real_image_type_from_file_content(tmp_path):
+    client = AIClient.__new__(AIClient)
+    disguised_png = tmp_path / "image.jpg"
+    Image.new("RGB", (1, 1), color="red").save(disguised_png, format="PNG")
+
+    messages = client._build_messages(
+        {"商品信息": {"商品标题": "MacBook Pro M2"}},
+        [str(disguised_png)],
+        "结合图片和文字综合判断。",
+    )
+
+    content = messages[0]["content"]
+    assert isinstance(content, list)
+    assert content[0]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_build_responses_input_converts_multimodal_messages():
@@ -197,6 +235,47 @@ def test_call_ai_retries_when_response_content_is_empty():
 
     assert response == '{"ok":true}'
     assert len(request_history) == 4
+
+
+def test_call_ai_retries_on_retryable_gateway_error_and_logs_details(
+    monkeypatch, capsys
+):
+    client = AIClient.__new__(AIClient)
+    client.settings = SimpleNamespace(
+        model_name="fake-model",
+        enable_response_format=False,
+        enable_thinking=False,
+    )
+    request_history = []
+    sleep_calls = []
+
+    async def fake_sleep(delay):
+        sleep_calls.append(delay)
+
+    async def fake_create(**kwargs):
+        request_history.append(kwargs)
+        if len(request_history) == 1:
+            raise Exception("Error code: 502 - bad gateway")
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content='{"ok":true}')
+                )
+            ]
+        )
+
+    monkeypatch.setattr(ai_client_module.asyncio, "sleep", fake_sleep)
+    client.client = _build_fake_client(fake_create)
+
+    response = asyncio.run(client._call_ai([{"role": "user", "content": "hi"}]))
+
+    captured = capsys.readouterr()
+    assert response == '{"ok":true}'
+    assert len(request_history) == 2
+    assert sleep_calls == [2.0]
+    assert "AI 调用错误详情" in captured.out
+    assert '"status_code": 502' in captured.out
+    assert "AI 请求摘要" in captured.out
 
 
 def test_call_ai_raises_after_all_empty_response_retries_are_exhausted():

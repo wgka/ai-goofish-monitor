@@ -19,6 +19,14 @@ from src.utils import build_task_log_path
 
 STOP_TIMEOUT_SECONDS = 20
 SPIDER_DEBUG_LIMIT_ENV = "SPIDER_DEBUG_LIMIT"
+PROXY_ENV_KEYS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
 LifecycleHook = Callable[[int], Awaitable[None] | None]
 
 
@@ -105,16 +113,29 @@ class ProcessService:
         log_file_handle: TextIO,
     ) -> asyncio.subprocess.Process:
         preexec_fn = os.setsid if sys.platform != "win32" else None
-        child_env = os.environ.copy()
-        child_env["PYTHONIOENCODING"] = "utf-8"
-        child_env["PYTHONUTF8"] = "1"
         return await asyncio.create_subprocess_exec(
             *self._build_spawn_command(task_name),
             stdout=log_file_handle,
             stderr=log_file_handle,
             preexec_fn=preexec_fn,
-            env=child_env,
+            env=self._build_child_env(),
         )
+
+    def _build_child_env(self) -> dict[str, str]:
+        child_env = os.environ.copy()
+        child_env["PYTHONIOENCODING"] = "utf-8"
+        child_env["PYTHONUTF8"] = "1"
+
+        proxy_url = str(os.getenv("PROXY_URL", "") or "").strip()
+        for key in PROXY_ENV_KEYS:
+            child_env.pop(key, None)
+
+        child_env["PROXY_URL"] = proxy_url
+        if proxy_url:
+            for key in PROXY_ENV_KEYS:
+                child_env[key] = proxy_url
+
+        return child_env
 
     def _register_runtime(
         self,

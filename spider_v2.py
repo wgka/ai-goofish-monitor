@@ -10,6 +10,7 @@ import re
 from src.config import STATE_FILE
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.scraper import scrape_xianyu
+from src.services.criteria_text import normalize_criteria_text
 
 
 async def main():
@@ -117,7 +118,7 @@ async def main():
                 with open(task["ai_prompt_base_file"], 'r', encoding='utf-8') as f_base:
                     base_prompt = f_base.read()
                 with open(task["ai_prompt_criteria_file"], 'r', encoding='utf-8') as f_criteria:
-                    criteria_text = f_criteria.read()
+                    criteria_text = normalize_criteria_text(f_criteria.read())
                 
                 # 动态组合成最终的Prompt
                 task['ai_prompt_text'] = base_prompt.replace("{{CRITERIA_SECTION}}", criteria_text)

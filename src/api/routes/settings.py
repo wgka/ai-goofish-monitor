@@ -295,7 +295,9 @@ async def test_ai_settings(settings: dict):
 
         proxy_url = settings.get("PROXY_URL", "")
         if proxy_url:
-            client_params["http_client"] = httpx.Client(proxy=proxy_url)
+            client_params["http_client"] = httpx.Client(proxy=proxy_url, trust_env=False)
+        else:
+            client_params["http_client"] = httpx.Client(trust_env=False)
 
         model_name = settings.get("OPENAI_MODEL_NAME", "")
         client = OpenAI(**client_params)

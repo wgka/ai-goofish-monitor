@@ -3,6 +3,7 @@ import sys
 
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
+import httpx
 
 # --- AI & Notification Configuration ---
 load_dotenv()
@@ -47,6 +48,41 @@ SKIP_AI_ANALYSIS = os.getenv("SKIP_AI_ANALYSIS", "false").lower() == "true"
 ENABLE_THINKING = os.getenv("ENABLE_THINKING", "false").lower() == "true"
 ENABLE_RESPONSE_FORMAT = os.getenv("ENABLE_RESPONSE_FORMAT", "true").lower() == "true"
 
+PROXY_ENV_KEYS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+
+
+def build_async_openai_client() -> AsyncOpenAI | None:
+    """基于当前环境变量创建一个新的 AsyncOpenAI 客户端。
+
+    - 当未配置 PROXY_URL 时，显式忽略环境代理；
+    - 当配置了 PROXY_URL 时，仅使用该代理，不信任其他系统环境代理。
+    """
+    if not BASE_URL or not MODEL_NAME:
+        return None
+
+    if PROXY_URL:
+        print(f"正在为AI请求使用HTTP/S代理: {PROXY_URL}")
+        for key in PROXY_ENV_KEYS:
+            os.environ[key] = PROXY_URL
+        http_client = httpx.AsyncClient(proxy=PROXY_URL, trust_env=False)
+    else:
+        for key in PROXY_ENV_KEYS:
+            os.environ.pop(key, None)
+        http_client = httpx.AsyncClient(trust_env=False)
+
+    return AsyncOpenAI(
+        api_key=API_KEY,
+        base_url=BASE_URL,
+        http_client=http_client,
+    )
+
 # --- Headers ---
 IMAGE_DOWNLOAD_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:139.0) Gecko/20100101 Firefox/139.0',
@@ -63,14 +99,7 @@ if not all([BASE_URL, MODEL_NAME]):
     client = None
 else:
     try:
-        if PROXY_URL:
-            print(f"正在为AI请求使用HTTP/S代理: {PROXY_URL}")
-            # httpx 会自动从环境变量中读取代理设置
-            os.environ['HTTP_PROXY'] = PROXY_URL
-            os.environ['HTTPS_PROXY'] = PROXY_URL
-
-        # openai 客户端内部的 httpx 会自动从环境变量中获取代理配置
-        client = AsyncOpenAI(api_key=API_KEY, base_url=BASE_URL)
+        client = build_async_openai_client()
     except Exception as e:
         print(f"初始化 OpenAI 客户端时出错: {e}")
         client = None

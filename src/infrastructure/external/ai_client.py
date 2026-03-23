@@ -2,13 +2,14 @@
 AI 客户端封装
 提供统一的 AI 调用接口
 """
+import asyncio
 import os
 import json
-import base64
 from typing import Dict, List, Optional
 from datetime import datetime
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
+import httpx
 from src.ai_message_builder import (
     build_analysis_text_prompt,
     build_user_message_content,
@@ -18,14 +19,20 @@ from src.infrastructure.config.env_manager import env_manager
 from src.services.ai_request_compat import (
     CHAT_COMPLETIONS_API_MODE,
     RESPONSES_API_MODE,
+    build_ai_request_debug_summary,
     build_ai_request_params,
     create_ai_response_async,
+    format_ai_error_details,
+    get_ai_error_status_code,
+    get_retry_delay_seconds,
     is_chat_completions_api_unsupported_error,
     is_json_output_unsupported_error,
     is_responses_api_unsupported_error,
+    is_retryable_gateway_error,
     is_temperature_unsupported_error,
     remove_temperature_param,
 )
+from src.services.image_data_url import build_image_data_url
 from src.services.ai_response_parser import (
     EmptyAIResponseError,
     extract_ai_response_content,
@@ -58,12 +65,35 @@ class AIClient:
         try:
             if self.settings.proxy_url:
                 print(f"正在为 AI 请求使用代理: {self.settings.proxy_url}")
-                os.environ['HTTP_PROXY'] = self.settings.proxy_url
-                os.environ['HTTPS_PROXY'] = self.settings.proxy_url
+                for key in (
+                    "HTTP_PROXY",
+                    "HTTPS_PROXY",
+                    "ALL_PROXY",
+                    "http_proxy",
+                    "https_proxy",
+                    "all_proxy",
+                ):
+                    os.environ[key] = self.settings.proxy_url
+                http_client = httpx.AsyncClient(
+                    proxy=self.settings.proxy_url,
+                    trust_env=False,
+                )
+            else:
+                for key in (
+                    "HTTP_PROXY",
+                    "HTTPS_PROXY",
+                    "ALL_PROXY",
+                    "http_proxy",
+                    "https_proxy",
+                    "all_proxy",
+                ):
+                    os.environ.pop(key, None)
+                http_client = httpx.AsyncClient(trust_env=False)
 
             return AsyncOpenAI(
                 api_key=self.settings.api_key,
-                base_url=self.settings.base_url
+                base_url=self.settings.base_url,
+                http_client=http_client,
             )
         except Exception as e:
             print(f"初始化 AI 客户端失败: {e}")
@@ -84,18 +114,6 @@ class AIClient:
         if close is None:
             return
         await close()
-
-    @staticmethod
-    def encode_image(image_path: str) -> Optional[str]:
-        """将图片编码为 Base64"""
-        if not image_path or not os.path.exists(image_path):
-            return None
-        try:
-            with open(image_path, "rb") as f:
-                return base64.b64encode(f.read()).decode('utf-8')
-        except Exception as e:
-            print(f"编码图片失败: {e}")
-            return None
 
     async def analyze(
         self,
@@ -131,9 +149,9 @@ class AIClient:
         product_json = json.dumps(product_data, ensure_ascii=False, indent=2)
         image_data_urls: List[str] = []
         for path in image_paths:
-            base64_img = self.encode_image(path)
-            if base64_img:
-                image_data_urls.append(f"data:image/jpeg;base64,{base64_img}")
+            image_data_url = build_image_data_url(path, logger=print)
+            if image_data_url:
+                image_data_urls.append(image_data_url)
 
         text_prompt = build_analysis_text_prompt(
             product_json,
@@ -162,6 +180,7 @@ class AIClient:
         max_attempts = 4
 
         for attempt in range(max_attempts):
+            request_params = None
             request_params = build_ai_request_params(
                 api_mode,
                 model=self.settings.model_name,
@@ -215,6 +234,24 @@ class AIClient:
                     changed = True
                     print("当前模型不支持 temperature 参数，正在自动重试并移除该参数")
                 if changed and attempt < max_attempts - 1:
+                    continue
+                if request_params is not None:
+                    print(
+                        f"AI 调用错误详情: {format_ai_error_details(exc)}"
+                    )
+                    print(
+                        "AI 请求摘要: "
+                        f"{json.dumps(build_ai_request_debug_summary(api_mode, request_params), ensure_ascii=False)}"
+                    )
+                if is_retryable_gateway_error(exc) and attempt < max_attempts - 1:
+                    delay_seconds = get_retry_delay_seconds(attempt + 1)
+                    status_code = get_ai_error_status_code(exc)
+                    print(
+                        "检测到可重试的 AI 网关错误"
+                        f"(status={status_code})，将在 {delay_seconds:.1f} 秒后自动重试"
+                        f" ({attempt + 2}/{max_attempts})"
+                    )
+                    await asyncio.sleep(delay_seconds)
                     continue
                 raise
 

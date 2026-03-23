@@ -339,10 +339,31 @@ echo -e "${GREEN}✓ 已确认构建产物位于项目根目录 dist/${NC}"
 
 # 5. 启动后端服务
 echo -e "\n${YELLOW}[6/6] 启动后端服务...${NC}"
+
+# 读取 .env 中的 SERVER_PORT（如已设置），否则用默认 8000
+if [ -z "$SERVER_PORT" ] && [ -f ".env" ]; then
+    _env_port=$(grep -E '^\s*SERVER_PORT\s*=' .env 2>/dev/null | tail -1 | sed 's/^[^=]*=\s*//' | tr -d '[:space:]"'"'")
+    if [ -n "$_env_port" ]; then
+        SERVER_PORT="$_env_port"
+    fi
+fi
+SERVER_PORT="${SERVER_PORT:-8000}"
+
+# 自动检测端口占用，选择下一个可用端口
+_original_port="$SERVER_PORT"
+while lsof -nP -iTCP:"$SERVER_PORT" -sTCP:LISTEN >/dev/null 2>&1; do
+    echo -e "${YELLOW}端口 ${SERVER_PORT} 已被占用，改用 $((SERVER_PORT + 1))${NC}"
+    SERVER_PORT=$((SERVER_PORT + 1))
+done
+if [ "$SERVER_PORT" != "$_original_port" ]; then
+    echo -e "${GREEN}✓ 最终使用端口: ${SERVER_PORT}${NC}"
+fi
+export SERVER_PORT
+
 echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}服务启动中...${NC}"
-echo -e "${GREEN}访问地址: http://localhost:8000${NC}"
-echo -e "${GREEN}API 文档: http://localhost:8000/docs${NC}"
+echo -e "${GREEN}访问地址: http://localhost:${SERVER_PORT}${NC}"
+echo -e "${GREEN}API 文档: http://localhost:${SERVER_PORT}/docs${NC}"
 echo -e "${GREEN}========================================${NC}\n"
 
 python3 -m src.app
